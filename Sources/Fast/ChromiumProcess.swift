@@ -109,8 +109,12 @@ final class ChromiumProcess {
     /// Yab application: SCK app filters omit the separate CEF audio utility.
     /// Audio stays outside Swift UI, but loses its utility-process isolation.
     nonisolated static func launchArguments(socket: String, dataRoot: URL) -> [String] {
-        ["--socket=" + socket, "--data-root=" + dataRoot.path,
-         "--disable-features=AudioServiceOutOfProcess"]
+        // Same-site tabs share a renderer (sites stay apart); no Gemini (glic)
+        // extension per space and no spare renderer kept warm: -30% memory
+        // at 20 tabs on 8 sites. One --disable-features only: Chromium keeps
+        // the last of a repeated switch, and YabCore appends to this one.
+        ["--socket=" + socket, "--data-root=" + dataRoot.path, "--process-per-site",
+         "--disable-features=AudioServiceOutOfProcess,Glic,SpareRendererForSitePerProcess"]
     }
 
     /// What the helper is started with, however it is started. Its end is
@@ -311,8 +315,15 @@ final class ChromiumProcess {
     func endRenderer(tab id: String, pid: pid_t) {
         guard let client, endingRenderers[id] == nil else { return }
         endingRenderers[id] = Task {
-            _ = try? await client.request("page.killRenderer", params: ["tab": .string(id), "rendererPID": .number(Double(pid))])
+            let answer = try? await client.request("page.killRenderer", params: ["tab": .string(id), "rendererPID": .number(Double(pid))])
             self.endingRenderers[id] = nil
+            // Tabs of the same site share a renderer (process-per-site): the
+            // ones that went with it load again, as the stuck one does,
+            // rather than wait to be found crashed.
+            guard case .array(let shared)? = answer?["sharedWith"] else { return }
+            for other in shared.compactMap(\.string) {
+                self.pages[other]?.value?.reload(fromOrigin: false)
+            }
         }
     }
     func keepDownload(_ download: ChromiumDownload) { downloads[download.remoteID] = download }

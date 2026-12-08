@@ -476,7 +476,10 @@ final class Favicons {
         // Until commit the live DOM is still the previous document's.
         // Reading it under the destination's URL would cache that old icon
         // as the new page's, even after retiring earlier request tickets.
-        guard !tab.awaitingDocumentMetadata,
+        // A sleeping tab has no document to read, and asking its page would
+        // wake it: an icon message that arrived as it was put down (a page
+        // that changes its icon, a retry) woke every such tab again at once.
+        guard !tab.asleep, !tab.awaitingDocumentMetadata,
               let url = tab.address, let host = Favicons.site(url),
               url.scheme?.hasPrefix("http") == true
         else { return }

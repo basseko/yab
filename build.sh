@@ -163,7 +163,13 @@ trap ran EXIT
 # WebKit stores, and the app keeps its folder and keychain items under its
 # own name (Store.name). The executable is yab in both.
 NAME="yab"
-if [ "$STEP" = "app" ]; then
+if [ "$STEP" = "app" ] && [ "${YAB_OWN:-}" = 1 ]; then
+  # Your own yab: the shipping bundle id, so it opens the same folder,
+  # settings and keychain items as the installed app (never both at once).
+  DISPLAY_NAME="yab"
+  USER_DISPLAY_NAME="Yab"
+  BUNDLE_ID="dev.serafim.fast"
+elif [ "$STEP" = "app" ]; then
   DISPLAY_NAME="yab Dev"
   USER_DISPLAY_NAME="Yab Dev"
   BUNDLE_ID="dev.serafim.fast.dev"
@@ -175,7 +181,7 @@ else
   USER_DISPLAY_NAME="Yab"
   BUNDLE_ID="dev.serafim.fast"
 fi
-APP="build/$DISPLAY_NAME.app"
+APP="${YAB_APP_OUT:-build/$DISPLAY_NAME.app}"
 VERSION="$(tr -d '[:space:]' < VERSION)"
 # A build number that only ever goes up, so the updater can tell newer from
 # older without parsing version strings.
