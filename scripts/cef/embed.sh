@@ -86,8 +86,11 @@ for suffix, identifier in [('', ''), (' (GPU)', '.gpu'), (' (Renderer)', '.rende
     (bundle / 'Contents/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=False))
     (bundle / 'Contents/PkgInfo').write_bytes(b'APPL????')
 PY
-SIGN=(--force --options runtime --sign "$IDENTITY")
-if [ "$IDENTITY" = - ]; then SIGN+=(--timestamp=none); else SIGN+=(--timestamp); fi
+# Ad hoc, every binary is its own signer: under the hardened runtime's
+# library validation YabCore may not load the framework beside it ("different
+# Team IDs"), and Chromium tabs never start. The runtime is for notarised builds.
+if [ "$IDENTITY" = - ]; then SIGN=(--force --sign - --timestamp=none)
+else SIGN=(--force --options runtime --sign "$IDENTITY" --timestamp); fi
 if [ -n "${YAB_SIGN_KEYCHAIN:-}" ]; then SIGN+=(--keychain "$YAB_SIGN_KEYCHAIN"); fi
 # Sign every Mach-O leaf first, including framework dylibs and crashpad_handler.
 # Materialize the list so an enumeration failure cannot disappear inside a pipe.

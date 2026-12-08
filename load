@@ -7,6 +7,8 @@
     ./load --asleep             tabs brought back asleep: the row's own cost
     ./load --steps 10,20,40     these counts instead of the default ladder
     ./load --app PATH           this yab.app rather than build/yab Dev.app
+    ./load --engine chromium    pages in this engine (webKit or chromium), YAB_ENGINE
+    ./load --kinds              each step broken down by process kind
 
 A world of its own, "yab (load)", wiped first: nothing of yours is touched.
 Launched with YAB_MEASURE, so hidden pages are slowed the way WebKit slows
@@ -56,6 +58,10 @@ LIMITS = {
     "pressure": 1,           # kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
 }
 LADDER = [1, 10, 20, 40, 60, 80, 100, 150, 200, 250, 300, 400]
+ENGINE = ""
+EXTRA_ENV = {}
+PRELAUNCH = None
+EXTRA_DEFAULTS = {}  # Yab settings for the run, written after the harness's own  # called with the wiped world's folder before launch  # more environment for the launched yab, e.g. YAB_HELPER_ARGS
 ASLEEP_LADDER = [100, 250, 500, 1000, 2000, 4000]
 
 REAL = [
@@ -143,16 +149,40 @@ class Rusage(ctypes.Structure):
 TICK_NS = 1e9 / int(subprocess.run(["sysctl", "-n", "hw.tbfrequency"], capture_output=True, text=True).stdout)
 
 
+APP_DIR = ""
+
+
+def kind_of(comm):
+    if "YabCore Helper (" in comm:
+        return "cef-" + comm.split("YabCore Helper (")[1].split(")")[0].lower()
+    if "YabCore Helper" in comm:
+        return "cef-utility"
+    if "YabCore" in comm:
+        return "yabcore"
+    return comm.rsplit(".", 1)[-1].rsplit("/", 1)[-1]
+
+
 def family(root):
     """yab and every process it is responsible for."""
-    out = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
-    pids = []
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True).stdout
+    rows = {}
     for line in out.splitlines():
-        pid, _, comm = line.strip().partition(" ")
-        pid = int(pid)
-        if pid == root or ("WebKit" in comm and lib.responsibility_get_pid_responsible_for_pid(pid) == root):
-            pids.append((pid, comm.rsplit(".", 1)[-1].rsplit("/", 1)[-1]))
-    return pids
+        pid, ppid, comm = line.split(None, 2)
+        rows[int(pid)] = (int(ppid), comm)
+
+    def descends(pid):
+        while pid > 1:
+            if pid == root:
+                return True
+            pid = rows.get(pid, (0, ""))[0]
+        return False
+
+    # WebKit's processes are charged to yab; Chromium's (YabCore and its
+    # CEF helpers) mostly are too, but its GPU process is charged to itself,
+    # so it is found as a descendant of this run's yab. Another yab from the
+    # same bundle (the one somebody is using) is neither.
+    return [(pid, kind_of(comm)) for pid, (ppid, comm) in rows.items()
+            if pid == root or lib.responsibility_get_pid_responsible_for_pid(pid) == root or descends(pid)]
 
 
 def usage(root):
@@ -175,7 +205,16 @@ def over(a, b, seconds):
     kinds = {}
     for v in b.values():
         kinds[v[3]] = kinds.get(v[3], 0) + 1
-    return {"cpu": 100 * cpu / seconds, "wakes": wakes / seconds, "mb": memory / 2**20, "procs": kinds}
+    by = {}
+    for p, v in b.items():
+        k = by.setdefault(v[3], {"n": 0, "cpu": 0.0, "wakes": 0.0, "mb": 0.0})
+        k["n"] += 1
+        k["mb"] += v[2] / 2**20
+        if p in a:
+            k["cpu"] += 100 * (v[0] - a[p][0]) / seconds
+            k["wakes"] += (v[1] - a[p][1]) / seconds
+    by = {k: {f: round(x, 1) for f, x in r.items()} for k, r in sorted(by.items(), key=lambda kv: -kv[1]["mb"])}
+    return {"cpu": 100 * cpu / seconds, "wakes": wakes / seconds, "mb": memory / 2**20, "procs": kinds, "by_kind": by}
 
 
 def sysctl(name):
@@ -237,14 +276,22 @@ def launch(app, asleep):
     quit_left()
     subprocess.run(["rm", "-rf", FOLDER])
     subprocess.run(["defaults", "delete", SUITE], capture_output=True)
+    if PRELAUNCH:
+        PRELAUNCH(FOLDER)
     for key, kind, value in (("bench", "-bool", "true"), ("welcomed", "-bool", "true"),
                              ("tabs.sleep", "-bool", "false")):
         subprocess.run(["defaults", "write", SUITE, key, kind, value], check=True)
     # With `open`, so launchd starts it and macOS counts its WebKit
     # processes as its own: started from here, they would be this script's
     # terminal's, and `family` would find none of them.
+    for key, value in EXTRA_DEFAULTS.items():
+        kind = "-bool" if isinstance(value, bool) else "-float" if isinstance(value, float) else "-string"
+        subprocess.run(["defaults", "write", SUITE, key, kind, str(value).lower() if isinstance(value, bool) else str(value)], check=True)
+    engine = ["--env", f"YAB_ENGINE={ENGINE}"] if ENGINE else []
+    for k, v in EXTRA_ENV.items():
+        engine += ["--env", f"{k}={v}"]
     subprocess.run(["open", "-n", "--env", f"YAB_PROBE={WORLD}", "--env", "YAB_MEASURE=1",
-                    "--env", "YAB_HANGS=1", app], check=True)
+                    "--env", "YAB_HANGS=1", *engine, app], check=True)
     for _ in range(100):
         if os.path.exists(SOCK):
             try:
@@ -290,6 +337,9 @@ def main(argv):
     steps = ([int(x) for x in argv[argv.index("--steps") + 1].split(",")] if "--steps" in argv
              else ASLEEP_LADDER if asleep else LADDER)
     quiet = float(argv[argv.index("--quiet") + 1]) if "--quiet" in argv else 10.0
+    global ENGINE, APP_DIR
+    ENGINE = argv[argv.index("--engine") + 1] if "--engine" in argv else ""
+    APP_DIR = os.path.realpath(app)
 
     port = serve()
     def url(n):
@@ -343,12 +393,16 @@ def main(argv):
             "tabs": census["tabs"], "built": census["built"], "open_s": round(opened, 1),
             "idle_cpu": round(load["cpu"], 1), "wakes": round(load["wakes"]), "mb": round(load["mb"]),
             "procs": sum(load["procs"].values()), "idle_lag": idle, "switch_worst_ms": switches, "pressure": pressure(), "swap_mb": swap_mb(),
+            "by_kind": load["by_kind"],
         }
         results.append(row)
         print(f"{row['tabs']:>5} {row['built']:>5} {opened:>6.1f} │ {row['idle_cpu']:>6.1f} {row['wakes']:>8} "
               f"{row['mb']:>7} {row['procs']:>5} │ {idle['over17']:>7}/{idle['over50']:>3}/{idle['worst_ms']:>6.0f} ms │ "
               f"{max(switches):>9.0f} ms │ {row['pressure']:>5} {row['swap_mb']:>5.0f}", flush=True)
 
+        if "--kinds" in sys.argv:
+            for k, r in row["by_kind"].items():
+                print(f"      {k:24} ×{r['n']:<3.0f} {r['cpu']:6.1f}% {r['wakes']:7.0f}/s {r['mb']:7.0f} MB")
         broke = []
         if row["idle_cpu"] > LIMITS["idle_cpu"]: broke.append(f"idle cpu {row['idle_cpu']}% > {LIMITS['idle_cpu']}%")
         if idle["over100"] > LIMITS["idle_lag_over100"]: broke.append(f"{idle['over100']} main-thread stalls over 100 ms while idle")
