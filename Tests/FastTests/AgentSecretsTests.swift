@@ -135,6 +135,35 @@ struct AgentSecretsTests {
         #expect(await AgentSecrets.check(page))
     }
 
+    @Test nonisolated func anExtensionsFrameIsClassifiedByItsAuthenticatedOrigin() {
+        func frame(_ url: String?, _ scheme: String = "", _ host: String = "") -> PageFrame {
+            PageFrame(isMain: false, url: url.flatMap(URL.init(string:)), token: NSObject(),
+                      origin: PageOrigin(scheme: scheme, host: host, port: 0))
+        }
+        #expect(AgentSecrets.isExtension(frame("chrome-extension://vault/inline/menu.html")))
+        // A frame whose address says about:blank but whose origin is the extension.
+        #expect(AgentSecrets.isExtension(frame("about:blank", "chrome-extension", "vault")))
+        #expect(!AgentSecrets.isExtension(frame("https://js.stripe.com/v3/card", "https", "js.stripe.com")))
+        #expect(!AgentSecrets.isExtension(frame("chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html",
+                                                "chrome-extension", "mhjfbmdgcfjbbpaeojofohoefgiehjai")))
+    }
+
+    @Test func anExtensionsFrameIsNeverHeardSoSnapshotsCannotReachIt() async throws {
+        let page = await AgentKeysTests.page("<h1>Sign in</h1>")
+        let vault = PageFrame(isMain: false, url: URL(string: "chrome-extension://vault/inline/menu.html"), token: NSObject(),
+                              origin: PageOrigin(scheme: "chrome-extension", host: "vault", port: 0))
+        AgentPage.heard(page, AgentPage.Frame(info: vault, href: "chrome-extension://vault/inline/menu.html", w: 300, h: 200))
+        #expect(AgentPage.frame(in: page, src: "chrome-extension://vault/inline/menu.html", w: 300, h: 200) == nil)
+        let card = PageFrame(isMain: false, url: URL(string: "https://js.stripe.com/v3/card"), token: NSObject(),
+                             origin: PageOrigin(scheme: "https", host: "js.stripe.com", port: 0))
+        AgentPage.heard(page, AgentPage.Frame(info: card, href: "https://js.stripe.com/v3/card", w: 300, h: 40))
+        // Only the ordinary frame is known: a near-size lookup never falls back to the vault.
+        #expect(AgentPage.frame(in: page, src: "https://js.stripe.com/v3/card", w: 300, h: 40) != nil)
+        #expect(AgentPage.frames[ObjectIdentifier(page)]?.count == 1)
+        #expect(await AgentSecrets.check(page))
+        #expect(!AgentSecrets.hasExtensionFrame(page))
+    }
+
     @Test func refusalsSayWhatWasFound() {
         #expect(AgentSecrets.message("extension page").contains("extension's own page"))
         #expect(AgentSecrets.message("recovery phrase field").contains("recovery-phrase field"))

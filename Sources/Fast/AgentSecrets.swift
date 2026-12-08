@@ -83,6 +83,23 @@ enum AgentSecrets {
 
     static var probe: String { "Boolean(\(reasonProbe))" }
 
+    /// An extension's own frame inside an ordinary page: a password manager's
+    /// inline menu on a sign-in field, a wallet's popup. The page stays the
+    /// agent's; the frame never is. It is left out of snapshots, never run in,
+    /// and while one is on the page no pixels or blind clicks reach an agent.
+    nonisolated static func isExtension(_ frame: PageFrame) -> Bool {
+        let origin = URL(string: frame.origin.scheme + "://" + frame.origin.host)
+        if builtInPDFViewer(frame.url) && builtInPDFViewer(origin) { return false }
+        return protected(frame.url) || (!frame.origin.scheme.isEmpty && protected(origin))
+    }
+
+    /// What a snapshot says in place of an extension's frame; never its words.
+    static let leftOut = "(an extension's own frame, a password manager's or wallet's window: left out)"
+
+    /// Whether the last check found an extension's frame on this page.
+    static func hasExtensionFrame(_ page: any PageHandle) -> Bool { framed.contains(ObjectIdentifier(page)) }
+    private static var framed: Set<ObjectIdentifier> = []
+
     static let reasons: [String: String] = [
         "extension page": "it is an extension's own page (a password manager, wallet or other extension)",
         "extension frame": "an extension's frame is open on it (a password manager's or wallet's own window)",
@@ -135,6 +152,10 @@ enum AgentSecrets {
     static func check(_ page: any PageHandle) async -> Bool {
         let id = ObjectIdentifier(page)
         found[id] = nil
+        framed.remove(id)
+        // An extension's frame is left out, not a refusal of its page; the
+        // refusal message names it for what still refuses (pixels, blind clicks).
+        func leaveOut() { framed.insert(id); found[id] = "extension frame" }
         func refuse(_ reason: String, _ why: String) -> Bool {
             found[id] = reason
             return AgentSecrets.refuse(why)
@@ -158,8 +179,8 @@ enum AgentSecrets {
             let frames = await withCheckedContinuation { continuation in
                 page.childFrames { continuation.resume(returning: $0) }
             }
-            if frames.contains(where: { protected($0.url) }) { return refuse("extension frame", "extension frame") }
-            for frame in [nil] + frames.map({ Optional($0) }) {
+            if frames.contains(where: { protected($0.url) }) { leaveOut() }
+            for frame in [nil] + frames.filter({ !protected($0.url) }).map({ Optional($0) }) {
                 if let reason = await probe(frame) { return refuse(reason, reason) }
             }
             return true
@@ -179,7 +200,8 @@ enum AgentSecrets {
                 let origin = URL(string: frame.origin.scheme + "://" + frame.origin.host)
                 let pdfViewer = builtInPDFViewer(frame.url) && builtInPDFViewer(origin)
                 guard pdfViewer || (!protected(frame.url) && !protected(origin)) else {
-                    return refuse(frame.isMain ? "extension page" : "extension frame", "extension frame")
+                    if frame.isMain { return refuse("extension page", "extension frame") }
+                    leaveOut(); continue
                 }
                 guard let token = try? chromium.scripts.token(frame, tab: chromium.remoteID) else {
                     skipped("a frame without a script context"); continue
