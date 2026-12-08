@@ -30,7 +30,7 @@ enum AgentScreenshot {
         var receipt: Set<String>?
         return try await AgentImageGate.capture(chromium, shot: shot) {
             guard !tab.gone, tab.builtPage === chromium, !tab.wallet.agentScreenshotBlocked,
-                  await AgentSecrets.check(chromium), case let frames = (try? await chromium.agentFrames()) ?? [],
+                  await AgentSecrets.check(chromium), !AgentSecrets.hasExtensionFrame(chromium), case let frames = (try? await chromium.agentFrames()) ?? [],
                   // A frame with no script context is left out of the
                   // receipt, as the guard leaves it out; it is not a refusal.
                   case let tokens = Set(frames.compactMap({ try? chromium.scripts.token($0, tab: chromium.remoteID) })),
@@ -52,7 +52,7 @@ enum AgentScreenshot {
         return try await AgentImageGate.capture(page, shot: shot) {
             guard !tab.gone, tab.builtPage === page, !tab.wallet.agentScreenshotBlocked else { return false }
             let navigation = page.webKit?.navigationEvents.documentNavigation, url = page.url
-            guard await AgentSecrets.check(page) else { return false }
+            guard await AgentSecrets.check(page), !AgentSecrets.hasExtensionFrame(page) else { return false }
             let frames = await withCheckedContinuation { continuation in
                 page.childFrames { continuation.resume(returning: $0) }
             }

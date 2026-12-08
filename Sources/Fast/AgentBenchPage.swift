@@ -214,7 +214,15 @@ extension Bench {
                 AgentFeed.shared.pointed(tab.page, at: CGPoint(x: at.x * zoom, y: at.y * zoom))
                 DispatchQueue.main.asyncAfter(deadline: .now() + (seen ? 0.45 : 0)) {
                     if taken() { return }
-                    answer(AgentPage.click(tab.page, x: at.x, y: at.y) ? ["done": "mouse"] : ["error": "couldn't click there"])
+                    // A blind point could land in an extension's frame (a
+                    // password manager's menu): no point clicks while one is there.
+                    Task { @MainActor in
+                        let page = tab.page
+                        guard await AgentSecrets.check(page), !AgentSecrets.hasExtensionFrame(page) else {
+                            answer(["error": AgentSecrets.Refused(page).localizedDescription]); return
+                        }
+                        answer(AgentPage.click(page, x: at.x, y: at.y) ? ["done": "mouse"] : ["error": "couldn't click there"])
+                    }
                 }
             }
             return
@@ -234,8 +242,14 @@ extension Bench {
                 agents.touch(session, "drag · \(tab.address?.host ?? "")")
                 AgentFeed.shared.did(tab, .click)
                 AgentFeed.shared.pointed(tab.page, at: CGPoint(x: to.x * zoom, y: to.y * zoom))
-                AgentPage.drag(tab.page, from: from, to: to) { ok in
-                    answer(ok ? ["done": "dragged"] : ["error": "couldn't drag in this tab"])
+                Task { @MainActor in
+                    let page = tab.page
+                    guard await AgentSecrets.check(page), !AgentSecrets.hasExtensionFrame(page) else {
+                        answer(["error": AgentSecrets.Refused(page).localizedDescription]); return
+                    }
+                    AgentPage.drag(page, from: from, to: to) { ok in
+                        answer(ok ? ["done": "dragged"] : ["error": "couldn't drag in this tab"])
+                    }
                 }
             }
             return
@@ -248,9 +262,17 @@ extension Bench {
                 if taken() { return }
                 agents.touch(session, "type · \(tab.address?.host ?? "")")
                 AgentFeed.shared.did(tab, .type)
-                AgentPage.insert(tab.page, words)
-                if request["submit"] as? Bool == true { _ = AgentPage.press(tab.page, "Enter") }
-                answer(["done": "typed"])
+                // Focus may be in an extension's frame (a password manager's
+                // menu): no typing into focus while one is there.
+                Task { @MainActor in
+                    let page = tab.page
+                    guard await AgentSecrets.check(page), !AgentSecrets.hasExtensionFrame(page) else {
+                        answer(["error": AgentSecrets.Refused(page).localizedDescription]); return
+                    }
+                    AgentPage.insert(page, words)
+                    if request["submit"] as? Bool == true { _ = AgentPage.press(page, "Enter") }
+                    answer(["done": "typed"])
+                }
             }
             return
         }
