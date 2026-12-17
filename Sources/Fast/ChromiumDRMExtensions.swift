@@ -12,6 +12,7 @@ final class ChromiumDRMExtensionSession {
     private var core: YabCoreClient?
     private var control: String?
     private var opening: Task<(YabCoreClient, String), Error>?
+    private var listing: Task<Void, Error>?
     private var retired = false
     private var resourceHosts: [String: Task<String?, Error>] = [:]
     private var identityPages: [String: ChromiumExtensionPage] = [:]
@@ -228,9 +229,34 @@ final class ChromiumDRMExtensionSession {
             guard let data = try? ChromiumDRMExtensionSession.json(reply),
                   var params = try? JSONDecoder().decode([String: JSONValue].self, from: data) else { return }
             params["tab"] = .string(id)
-            _ = try? await activeCore.request("ext.bridge.reply", params: params)
+            let answer = params
+            await deliver({ _ = try await activeCore.request("ext.bridge.reply", params: answer) },
+                          listing: { try await session.list() })
         }
         return true
+    }
+    /// What YabCore says of an extension its list of the profile's doesn't have.
+    nonisolated static let unlisted = "Extension is not enabled in this profile"
+    /// YabCore takes an answer only for an extension in the profile's list,
+    /// and only a WebKit tab's page asked for that list (prepare). Reading a
+    /// button's state puts the worker's tabs.query through Yab all the same,
+    /// so in a space with no WebKit tab yet every answer was refused and the
+    /// query failed after its 12 seconds. 1Password's popup waits on that
+    /// query with no failure handled, and showed its spinner for ever. A
+    /// refused answer has the list read, then goes once more.
+    static func deliver(_ answer: () async throws -> Void, listing: () async throws -> Void) async {
+        do { try await answer() } catch YabCoreError.remote(let why) where why.contains(unlisted) {
+            guard (try? await listing()) != nil else { return }
+            try? await answer()
+        } catch {}
+    }
+    /// Reads the profile's list once for all the answers waiting on it.
+    private func list() async throws {
+        if let listing { return try await listing.value }
+        let task = Task { @MainActor in _ = try await catalog() }
+        listing = task
+        defer { listing = nil }
+        try await task.value
     }
 }
 
