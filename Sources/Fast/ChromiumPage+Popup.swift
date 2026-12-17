@@ -117,16 +117,26 @@ final class ChromiumExtensionPopup {
     func place(under rect: CGRect, on screen: NSScreen?) {
         guard !closed, let client, let owner, ChromiumProcess.shared.isCurrent(client),
               let top = NSScreen.screens.first?.frame.maxY else { return }
-        let x = screen.map { min(rect.minX, $0.frame.maxX - pointSize.width) } ?? rect.minX
-        let target = CGRect(x: x, y: top - rect.maxY, width: rect.width, height: rect.height)
+        let target = Self.producerAnchor(under: rect, popup: pointSize, screen: screen?.frame, top: top)
         if let placement, placement.anchor == target, placement.size == pointSize, placement.scale == scale { return }
         placement = (target, pointSize, scale)
-        let anchor: JSONValue = .object(["x": .number(x), "y": .number(top - rect.maxY),
-                                         "width": .number(rect.width), "height": .number(rect.height)])
+        let anchor: JSONValue = .object(["x": .number(target.minX), "y": .number(target.minY),
+                                         "width": .number(target.width), "height": .number(target.height)])
         Task { @MainActor in
             do { _ = try await client.request("popup.anchor", params: ["tab": .string(owner), "token": .string(token), "anchor": anchor]) }
             catch { popupTrace("popup.anchor refused: \(error)") }
         }
+    }
+
+    /// The button's rectangle as Chromium takes it, from the first screen's
+    /// top left, moved so that the popup below it is all on `screen`: under a
+    /// button low on one display it would be on the next one down.
+    nonisolated static func producerAnchor(under rect: CGRect, popup: CGSize, screen: CGRect?, top: CGFloat) -> CGRect {
+        var target = CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
+        guard let screen else { return target }
+        target.origin.x = min(target.minX, screen.maxX - popup.width)
+        target.origin.y = min(target.minY, top - screen.minY - popup.height - rect.height)
+        return target
     }
 
     func close(from caller: String = #function, line: Int = #line) {

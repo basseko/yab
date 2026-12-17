@@ -160,6 +160,9 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     struct ProducerPlace: Equatable { let x: CGFloat, y: CGFloat, size: CGSize, screen: CGDirectDisplayID }
     /// Where the hidden window was last put (placeProducer); nil for a new one.
     private var placedProducer: ProducerPlace?
+    /// A button pressed here whose popup may still be on its way
+    /// (openExtensionAction): the hidden window already makes room for it.
+    private var awaitedPopup = 0
     private var geometryQueued = false
     /// Which queued geometry operation owns geometryQueued.
     private var geometryTurn = 0
@@ -263,7 +266,9 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     var selectMenu: NSMenu?
     var selectToken: Int?
     // Own CEF extension hooks (ChromiumPage+Popup.swift).
-    var extensionPopup: ChromiumExtensionPopup?
+    var extensionPopup: ChromiumExtensionPopup? {
+        didSet { if (oldValue == nil) != (extensionPopup == nil) { placeProducer() } }
+    }
     var onExtensionPopup: (@MainActor (ChromiumExtensionPopup?) -> Void)?
     var onExtensionTabCreated: (@MainActor (ExtensionTabRequest) -> Void)?
     private var desiredAudioMuted: Bool
@@ -1388,6 +1393,21 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             guard focus["focused"] == .bool(true), !retired, operationEpoch == epoch,
                   remoteID == id, ChromiumProcess.shared.isCurrent(core) else { return false }
             remoteFocused = true
+            awaitedPopup += 1
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                guard let self else { return }
+                awaitedPopup -= 1
+                placeProducer()
+            }
+            // Ahead of the page's queue, as the press itself is: the popup
+            // must find the hidden window where it has room (producerOrigin).
+            if let place = producerPlace(), place != placedProducer {
+                placedProducer = place
+                _ = try? await core.request("tab.place", params: ["tab": .string(id), "x": .number(place.x), "y": .number(place.y)])
+                guard !retired, operationEpoch == epoch, remoteID == id,
+                      ChromiumProcess.shared.isCurrent(core) else { return false }
+            }
             let reply = try await core.request("extension.action.open",
                                                params: ["tab": .string(id), "extension": .string(extensionID), "anchor": anchor])
             guard !retired, operationEpoch == epoch, remoteID == id,
@@ -1519,13 +1539,33 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     /// Followed on every window move and screen change (watchKeyWindow) and
     /// every geometry sync, after its resize; the same place is not sent twice.
     func placeProducer() {
-        guard remoteID != nil, !retired, let window, let screen = window.screen else { return }
-        let rect = window.convertToScreen(convert(bounds, to: nil))
-        let place = ProducerPlace(x: rect.minX.rounded(), y: rect.minY.rounded(), size: CGSize(width: ceil(rect.width), height: ceil(rect.height)),
-                                  screen: screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0)
-        guard place != placedProducer else { return }
+        guard let place = producerPlace(), place != placedProducer else { return }
         placedProducer = place
         command("tab.place", ["x": .number(place.x), "y": .number(place.y)])
+    }
+    private func producerPlace() -> ProducerPlace? {
+        guard remoteID != nil, !retired, let window, let screen = window.screen else { return nil }
+        let rect = window.convertToScreen(convert(bounds, to: nil))
+        let popup = (awaitedPopup > 0 || extensionPopup != nil)
+            && NSScreen.screens.contains { $0.backingScaleFactor != screen.backingScaleFactor }
+        let origin = popup ? Self.producerOrigin(page: rect, screen: screen.frame) : rect.origin
+        return ProducerPlace(x: origin.x.rounded(), y: origin.y.rounded(), size: CGSize(width: ceil(rect.width), height: ceil(rect.height)),
+                             screen: screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0)
+    }
+    /// Where the hidden window stands while an extension's popup is up, with
+    /// displays of different scales. Chromium hangs the popup's own hidden
+    /// window from the bottom right corner of the page's, and puts it back
+    /// there at each new size. For a page that reaches down to the bottom of
+    /// a plain display above a Retina one, that was the Retina one: the popup
+    /// changed scale, its size was read at the old scale (600 x 450 as 1200 x
+    /// 900, held to Chrome's 800 x 600), Yab took it back under its button,
+    /// the scale changed again, and so on. 1Password's popup jumped between
+    /// the two sizes and could stay at the wrong one. A window counts as on
+    /// the display that holds most of it, so room for over half of the
+    /// largest popup (800 x 600) is enough, and moves the page little.
+    nonisolated static func producerOrigin(page: CGRect, screen: CGRect) -> CGPoint {
+        let right = min(max(page.maxX, screen.minX + 420), screen.maxX)
+        return CGPoint(x: right - page.width, y: max(page.minY, screen.minY + 320))
     }
     var surfaceState: [String: Any] {
         ["rootFlipped": layer?.isGeometryFlipped ?? false,
