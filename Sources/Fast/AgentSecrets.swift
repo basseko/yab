@@ -91,7 +91,8 @@ enum AgentSecrets {
     /// An extension's own frame inside an ordinary page: a password manager's
     /// inline menu on a sign-in field, a wallet's popup. The page stays the
     /// agent's; the frame never is. It is left out of snapshots, never run in,
-    /// and while one is on the page no pixels or blind clicks reach an agent.
+    /// and while one is on the page an agent gets no pixels and sends no
+    /// scripts, keys or blind clicks (`clear`).
     nonisolated static func isExtension(_ frame: PageFrame) -> Bool {
         let origin = URL(string: frame.origin.scheme + "://" + frame.origin.host)
         if builtInPDFViewer(frame.url) && builtInPDFViewer(origin) { return false }
@@ -105,6 +106,15 @@ enum AgentSecrets {
     static func hasExtensionFrame(_ page: any PageHandle) -> Bool { framed.contains(ObjectIdentifier(page)) }
     private static var framed: Set<ObjectIdentifier> = []
 
+    /// Whether an agent's script or keys may go to this page now: it passes
+    /// the guard and no extension's frame is on it. A script on the page can
+    /// post messages to such a frame, and a key goes to whatever has the
+    /// focus, which may be in it. Asked right before each, as the frame often
+    /// opens because of the key before.
+    static func clear(_ page: any PageHandle) async -> Bool {
+        await check(page) && !hasExtensionFrame(page)
+    }
+
     static let reasons: [String: String] = [
         "extension page": "it is an extension's own page (a password manager, wallet or other extension)",
         "extension frame": "an extension's frame is open on it (a password manager's or wallet's own window)",
@@ -113,7 +123,12 @@ enum AgentSecrets {
     ]
 
     static func message(_ reason: String) -> String {
-        "Yab keeps agents off this page because \(reasons[reason] ?? reason). The person must handle it; continue after they leave this page."
+        // The page itself stays open to an agent: say what still works.
+        if reason == "extension frame" {
+            return "Yab keeps scripts, keys, screenshots and clicks at a point off this page while \(reasons[reason]!). "
+                + "Reading it with snapshot, and clicking or typing by ref, still work; the rest works again once that window closes."
+        }
+        return "Yab keeps agents off this page because \(reasons[reason] ?? reason). The person must handle it; continue after they leave this page."
     }
 
     private static var found: [ObjectIdentifier: String] = [:]
@@ -157,10 +172,15 @@ enum AgentSecrets {
     static func check(_ page: any PageHandle) async -> Bool {
         let id = ObjectIdentifier(page)
         found[id] = nil
-        framed.remove(id)
         // An extension's frame is left out, not a refusal of its page; the
-        // refusal message names it for what still refuses (pixels, blind clicks).
-        func leaveOut() { framed.insert(id); found[id] = "extension frame" }
+        // refusal message names it for what still refuses (`clear`, pixels,
+        // blind clicks). Set as this check returns, so its caller reads its
+        // own answer and not that of another check begun meanwhile.
+        var left = false
+        defer {
+            if left { framed.insert(id); if found[id] == nil { found[id] = "extension frame" } } else { framed.remove(id) }
+        }
+        func leaveOut() { left = true }
         func refuse(_ reason: String, _ why: String) -> Bool {
             found[id] = reason
             return AgentSecrets.refuse(why)

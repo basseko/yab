@@ -270,7 +270,10 @@ extension Bench {
                         answer(["error": AgentSecrets.Refused(page).localizedDescription]); return
                     }
                     AgentPage.insert(page, words)
-                    if request["submit"] as? Bool == true { _ = AgentPage.press(page, "Enter") }
+                    if request["submit"] as? Bool == true {
+                        guard await AgentSecrets.clear(page) else { answer(["error": Self.enterKept(page)]); return }
+                        _ = AgentPage.press(page, "Enter")
+                    }
                     answer(["done": "typed"])
                 }
             }
@@ -385,7 +388,15 @@ extension Bench {
         ]) { out in
             if out["error"] != nil { answer(out); return }
             if action == "type", request["submit"] as? Bool == true {
-                _ = AgentPage.press(tab.page, "Enter")
+                // Typing into the field may have opened a password manager's
+                // menu, which would take the Enter.
+                Task { @MainActor in
+                    let page = tab.page
+                    guard await AgentSecrets.clear(page) else { answer(["error": Self.enterKept(page)]); return }
+                    _ = AgentPage.press(page, "Enter")
+                    answer(out)
+                }
+                return
             }
             guard action == "click", let x = out["x"] as? Double, let y = out["y"] as? Double else { answer(out); return }
             offset { base in
@@ -425,6 +436,11 @@ extension Bench {
         }
     }
 
+    /// The words went in and the Enter after them didn't.
+    private static func enterKept(_ page: any PageHandle) -> String {
+        "the text was typed, but Enter wasn't pressed: " + AgentSecrets.Refused(page).localizedDescription
+    }
+
     func handlePress(_ c: AgentCall) {
         let request = c.request
         let answer = c.answer
@@ -460,19 +476,27 @@ extension Bench {
             @MainActor func from(_ at: Int) {
                 guard at < strokes.count else { answer(["ok": true]); return }
                 let stroke = strokes[at]
-                guard stroke.presses else {
-                    AgentPage.send(tab.page, [stroke])
-                    sent += 1
-                    from(at + 1)
-                    return
+                // Looked at before every key: the one before may have moved
+                // the focus to a field whose password manager opened its menu.
+                @MainActor func send() {
+                    Task { @MainActor in
+                        let page = tab.page
+                        guard await AgentSecrets.clear(page) else {
+                            let some = at > 0 ? "only the first \(at) of \(strokes.count) keys were pressed: " : ""
+                            answer(["error": some + AgentSecrets.Refused(page).localizedDescription])
+                            return
+                        }
+                        AgentPage.send(page, [stroke])
+                        sent += 1
+                        from(at + 1)
+                    }
                 }
+                guard stroke.presses else { send(); return }
                 AgentPage.keysLanded(tab.page, count: base + sent) {
                     AgentPage.keysLeft[id] = (session ?? "", keys, at)
                     weighed(tab, action: "press", ref: "") {
                         AgentPage.keysLeft[id] = nil
-                        AgentPage.send(tab.page, [stroke])
-                        sent += 1
-                        from(at + 1)
+                        send()
                     }
                 }
             }

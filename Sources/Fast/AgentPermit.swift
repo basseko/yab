@@ -1084,6 +1084,9 @@ extension AgentPage {
         let checked: @MainActor (Result<Any?, Error>) -> Void = { result in
             Task { @MainActor in
                 guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
+                // None was there when it began: the script, or the field it
+                // focused, opened one it may have talked to.
+                guard !AgentSecrets.hasExtensionFrame(web) else { done(.failure(FrameOpened())); return }
                 done(result)
             }
         }
@@ -1096,8 +1099,16 @@ extension AgentPage {
             web.call(guardBody + body, arguments: [:], in: .agentEval) { result in MainActor.assumeIsolated { checked(result) } }
         }
         Task { @MainActor in
-            guard await AgentSecrets.check(web) else { done(.failure(AgentSecrets.Refused(web))); return }
+            guard await AgentSecrets.clear(web) else { done(.failure(AgentSecrets.Refused(web))); return }
             execute()
+        }
+    }
+
+    /// An extension's frame opened while an agent's script ran: what the
+    /// script gave back is kept from the agent.
+    struct FrameOpened: LocalizedError {
+        var errorDescription: String? {
+            "the script ran, but an extension's frame (a password manager's or wallet's own window) opened on the page meanwhile, so what it gave back is left out. Don't run it again: take a snapshot to see what it did, and click or type by ref"
         }
     }
 
