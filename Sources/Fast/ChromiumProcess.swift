@@ -116,8 +116,14 @@ final class ChromiumProcess {
         // extension per space and no spare renderer kept warm: -30% memory
         // at 20 tabs on 8 sites. One --disable-features only: Chromium keeps
         // the last of a repeated switch, and YabCore appends to this one.
+        // A page's memory is cleaned up each time it has doubled. Left to
+        // itself, Chromium 158 falls behind on a page that never stops
+        // animating: ramp.com passed 2 GB in 16 s, nearly all of it garbage. With
+        // this it stays near 0.8 GB, as in Chrome 159, for no more CPU. Try
+        // without it on the next engine.
         ["--socket=" + socket, "--data-root=" + dataRoot.path, "--process-per-site",
-         "--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode,Glic,SpareRendererForSitePerProcess"]
+         "--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode,Glic,SpareRendererForSitePerProcess",
+         "--js-flags=--heap-growing-percent=100"]
     }
 
     /// What the helper is started with, however it is started. Its end is

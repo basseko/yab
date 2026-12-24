@@ -10,6 +10,12 @@ struct ChromiumAudioLaunchTests {
         #expect(arguments.contains("--data-root=" + root.path))
         #expect(!arguments.contains("--disable-auto-reload"))
         let disabled = arguments.filter { $0.hasPrefix("--disable-features=") }
-        #expect(disabled == ["--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode"])
+        // One switch: Chromium keeps the last of a repeated one.
+        #expect(disabled == ["--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode,Glic,SpareRendererForSitePerProcess"])
+    }
+
+    @Test func pagesAreCleanedUpEachTimeTheyDouble() {
+        let arguments = ChromiumProcess.launchArguments(socket: "/tmp/core.sock", dataRoot: URL(fileURLWithPath: "/tmp/Chromium"))
+        #expect(arguments.filter { $0.hasPrefix("--js-flags=") } == ["--js-flags=--heap-growing-percent=100"])
     }
 }
